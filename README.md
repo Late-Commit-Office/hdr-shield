@@ -1,6 +1,6 @@
-> **Notice:** The code in this repository was written by an LLM (Claude). Review it before you rely on it.
+> Notice: This repository is mostly coded by an LLM (Claude) with direction by a human. Review it before you rely on it.
 >
-> **声明:** 本仓库的代码由 LLM(Claude)编写,使用前请自行审阅。
+> 注意：本仓库的代码主要由 LLM（Claude）在人类指导下编写。使用前请自行审阅。
 
 <h1><img src="Resources/AppIcon.png" width="64" height="64" alt="" align="center"> HDR Shield</h1>
 

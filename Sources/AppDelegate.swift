@@ -37,14 +37,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        // The system resets gamma tables after wake and display reconfiguration, so reapply them.
-        // 睡眠唤醒、屏幕配置变化后系统会重置色表，需要重新套用。
+        // The system resets gamma tables after display reconfiguration, so reapply them.
+        // 屏幕配置变化后系统会重置色表，需要重新套用。
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(reapply),
-            name: NSWorkspace.didWakeNotification, object: nil)
+
+        // Pause while the Mac or its displays sleep, or while another user's session is in front;
+        // resume (and reapply) afterwards. See "Sleep and user switching" below.
+        // Mac 或显示器睡眠时、其他用户的会话在前台时暂停；之后恢复并重新套用。见下方「睡眠与切换用户」。
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            workspace.addObserver(self, selector: #selector(willSleep), name: name, object: nil)
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            workspace.addObserver(self, selector: #selector(didWake), name: name, object: nil)
+        }
+        workspace.addObserver(self, selector: #selector(sessionDidResignActive),
+                              name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(sessionDidBecomeActive),
+                              name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
 
         // Restore the last state; shielding is on by default at first launch.
         // 恢复上次的状态；第一次启动默认开启遮光。
@@ -75,6 +87,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Applies the current state to the displays and refreshes the icon and menu.
     /// 把当前状态应用到显示器上，并刷新图标和菜单。
     private func update() {
+        // While paused, leave the displays alone; resume() applies the current state.
+        // 暂停期间不动显示器；resume() 会应用当前状态。
+        guard !isPaused else {
+            updateIcon()
+            refreshMenu()
+            return
+        }
+
         let targets = targetDisplays()
         if !shielded.isSubset(of: targets) {
             // A display was turned off. Only all displays can be restored, so restore all
@@ -85,21 +105,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Displays.applyClamp(to: targets)
         shielded = targets
 
-        timer?.invalidate()
-        timer = nil
+        stopTimer()
         if !targets.isEmpty {
-            // Reapply periodically in case something else reset the tables.
-            // 定时重新套用，以防色表被其他操作重置。
-            timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            // Reapply periodically in case something else reset the tables. The tolerance lets
+            // macOS batch it with other wake-ups; the common run-loop modes keep it running while
+            // the menu is open.
+            // 定时重新套用，以防色表被其他操作重置。容差让 macOS 可以把它和其他唤醒合并；
+            // 加入 common 模式，菜单打开时也会继续运行。
+            let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
                 self?.reapply()
             }
+            timer.tolerance = 1
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
         }
         updateIcon()
         refreshMenu()
     }
 
-    @objc private func reapply() {
+    private func reapply() {
+        guard !isPaused else { return }
         Displays.applyClamp(to: shielded)
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    // MARK: - Sleep and user switching / 睡眠与切换用户
+
+    /// True from system or display sleep until the next wake.
+    /// 从系统或显示器睡眠开始，到下一次唤醒为止为 true。
+    private var asleep = false
+    /// False while another user's session is in front (fast user switching).
+    /// 其他用户的会话在前台时（快速切换用户）为 false。
+    private var sessionActive = true
+    private var isPaused: Bool { asleep || !sessionActive }
+
+    @objc private func willSleep() {
+        asleep = true
+        stopTimer()
+    }
+
+    @objc private func didWake() {
+        asleep = false
+        resume()
+    }
+
+    @objc private func sessionDidResignActive() {
+        sessionActive = false
+        stopTimer()
+    }
+
+    @objc private func sessionDidBecomeActive() {
+        sessionActive = true
+        resume()
+    }
+
+    /// Re-reads the displays and applies the current state. macOS may still be resetting display
+    /// settings right after waking, so it reapplies again after 1 and 3 seconds.
+    /// 重新读取显示器并应用当前状态。刚唤醒时 macOS 可能还在重置显示设置，
+    /// 所以会在 1 秒和 3 秒后再各套用一次。
+    private func resume() {
+        guard !isPaused else { return }
+        displays = Displays.current()
+        update()
+        for delay in [1.0, 3.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.reapply()
+            }
+        }
     }
 
     @objc private func screensChanged() {
